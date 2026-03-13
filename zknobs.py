@@ -17,9 +17,19 @@ CC_Z_FINE = 13
 CC_X_COARSE = 11
 CC_Y_COARSE = 10
 CC_Z_COARSE = 9
+# Rotation row (above coarse)
+CC_RX = 7
+CC_RY = 6
+CC_RZ = 5
+# Coarse rotation row (top)
+CC_RX_COARSE = 3
+CC_RY_COARSE = 2
+CC_RZ_COARSE = 1
 
 SCALE_FINE = 500
 SCALE_COARSE = 5000
+SCALE_ROTATE = 500
+SCALE_ROTATE_COARSE = 5000
 
 # Map each CC to its axis and scale
 knob_config = {
@@ -29,6 +39,12 @@ knob_config = {
     CC_X_COARSE: ("x", SCALE_COARSE),
     CC_Y_COARSE: ("y", SCALE_COARSE),
     CC_Z_COARSE: ("z", SCALE_COARSE),
+    CC_RX: ("rx", SCALE_ROTATE),
+    CC_RY: ("ry", SCALE_ROTATE),
+    CC_RZ: ("rz", SCALE_ROTATE),
+    CC_RX_COARSE: ("rx", SCALE_ROTATE_COARSE),
+    CC_RY_COARSE: ("ry", SCALE_ROTATE_COARSE),
+    CC_RZ_COARSE: ("rz", SCALE_ROTATE_COARSE),
 }
 
 # Last known knob positions (None until first reading)
@@ -75,12 +91,14 @@ async def run():
                                     "x": delta if axis == "x" else 0,
                                     "y": delta if axis == "y" else 0,
                                     "z": delta if axis == "z" else 0,
-                                    "rx": 0, "ry": 0, "rz": 0,
+                                    "rx": delta if axis == "rx" else 0,
+                                    "ry": delta if axis == "ry" else 0,
+                                    "rz": delta if axis == "rz" else 0,
                                 }
                                 payload = json.dumps(event)
                                 await ws.send(payload)
-                                label = "COARSE" if scale == SCALE_COARSE else "fine  "
-                                print(f"[{label}] d{axis}={delta:+6d}")
+                                labels = {SCALE_FINE: "fine  ", SCALE_COARSE: "COARSE", SCALE_ROTATE: "rotate", SCALE_ROTATE_COARSE: "ROT-CO"}
+                                print(f"[{labels[scale]}] d{axis}={delta:+6d}")
                             last_value[cc] = value
 
                     await asyncio.sleep(0.005)  # ~200Hz poll

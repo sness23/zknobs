@@ -13,11 +13,16 @@ CC_X = 15  # controller 15 -> x
 CC_Y = 14  # controller 14 -> y
 CC_Z = 13  # controller 13 -> z
 
-# Current knob positions (absolute 0-127)
-knob_state = {CC_X: 0, CC_Y: 0, CC_Z: 0}
+# Current knob positions (0-127 MIDI range)
+knob_state = {CC_X: 64, CC_Y: 64, CC_Z: 64}
 
-# Scale factor
+# Scale factor: convert MIDI delta to motion value
 SCALE = 50
+
+
+def midi_to_motion(value):
+    """Convert MIDI CC value (0-127) to signed motion. Center is 64 = no motion."""
+    return (value - 64) * SCALE
 
 
 async def run():
@@ -55,9 +60,9 @@ async def run():
                             knob_state[cc] = value
                             event = {
                                 "type": "motion",
-                                "x": knob_state[CC_X] * SCALE,
-                                "y": knob_state[CC_Y] * SCALE,
-                                "z": knob_state[CC_Z] * SCALE,
+                                "x": midi_to_motion(knob_state[CC_X]),
+                                "y": midi_to_motion(knob_state[CC_Y]),
+                                "z": midi_to_motion(knob_state[CC_Z]),
                                 "rx": 0,
                                 "ry": 0,
                                 "rz": 0,

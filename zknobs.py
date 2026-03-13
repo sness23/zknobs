@@ -9,20 +9,30 @@ import rtmidi
 WS_URL = "ws://127.0.0.1:8889"
 
 # Midi Fighter Twister CC mappings
-CC_X = 15  # controller 15 -> x
-CC_Y = 14  # controller 14 -> y
-CC_Z = 13  # controller 13 -> z
+# Fine row (bottom)
+CC_X_FINE = 15
+CC_Y_FINE = 14
+CC_Z_FINE = 13
+# Coarse row (above)
+CC_X_COARSE = 11
+CC_Y_COARSE = 10
+CC_Z_COARSE = 9
 
-# Current knob positions (0-127 MIDI range)
-knob_state = {CC_X: 64, CC_Y: 64, CC_Z: 64}
+SCALE_FINE = 500
+SCALE_COARSE = 5000
 
-# Scale factor: convert MIDI delta to motion value
-SCALE = 50
+# Map each CC to its axis and scale
+knob_config = {
+    CC_X_FINE: ("x", SCALE_FINE),
+    CC_Y_FINE: ("y", SCALE_FINE),
+    CC_Z_FINE: ("z", SCALE_FINE),
+    CC_X_COARSE: ("x", SCALE_COARSE),
+    CC_Y_COARSE: ("y", SCALE_COARSE),
+    CC_Z_COARSE: ("z", SCALE_COARSE),
+}
 
-
-def midi_to_motion(value):
-    """Convert MIDI CC value (0-127) to signed motion. Center is 64 = no motion."""
-    return (value - 64) * SCALE
+# Last known knob positions (None until first reading)
+last_value = {cc: None for cc in knob_config}
 
 
 async def run():
@@ -56,20 +66,22 @@ async def run():
                         data, _dt = msg
                         status, cc, value = data
                         # CC messages on channel 0: status byte = 0xB0 (176)
-                        if status == 0xB0 and cc in knob_state:
-                            knob_state[cc] = value
-                            event = {
-                                "type": "motion",
-                                "x": midi_to_motion(knob_state[CC_X]),
-                                "y": midi_to_motion(knob_state[CC_Y]),
-                                "z": midi_to_motion(knob_state[CC_Z]),
-                                "rx": 0,
-                                "ry": 0,
-                                "rz": 0,
-                            }
-                            payload = json.dumps(event)
-                            await ws.send(payload)
-                            print(f"x={event['x']:+5d} y={event['y']:+5d} z={event['z']:+5d}")
+                        if status == 0xB0 and cc in knob_config:
+                            if last_value[cc] is not None:
+                                axis, scale = knob_config[cc]
+                                delta = (value - last_value[cc]) * scale
+                                event = {
+                                    "type": "motion",
+                                    "x": delta if axis == "x" else 0,
+                                    "y": delta if axis == "y" else 0,
+                                    "z": delta if axis == "z" else 0,
+                                    "rx": 0, "ry": 0, "rz": 0,
+                                }
+                                payload = json.dumps(event)
+                                await ws.send(payload)
+                                label = "COARSE" if scale == SCALE_COARSE else "fine  "
+                                print(f"[{label}] d{axis}={delta:+6d}")
+                            last_value[cc] = value
 
                     await asyncio.sleep(0.005)  # ~200Hz poll
 

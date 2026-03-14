@@ -25,13 +25,18 @@ CC_RZ = 5
 CC_RX_COARSE = 3
 CC_RY_COARSE = 2
 CC_RZ_COARSE = 1
+# Right column - clip/fog controls
+CC_CLIP_RADIUS = 12
+CC_MIN_NEAR = 8
+CC_FOG = 4
+CC_SPARE = 0
 
 SCALE_FINE = 500
 SCALE_COARSE = 5000
 SCALE_ROTATE = 500
 SCALE_ROTATE_COARSE = 5000
 
-# Map each CC to its axis and scale
+# Map each CC to its axis and scale (for motion knobs)
 knob_config = {
     CC_X_FINE: ("x", SCALE_FINE),
     CC_Y_FINE: ("y", SCALE_FINE),
@@ -47,8 +52,16 @@ knob_config = {
     CC_RZ_COARSE: ("rz", SCALE_ROTATE_COARSE),
 }
 
+# Clip/fog knobs (send absolute MIDI value 0-127)
+clip_fog_knobs = {
+    CC_CLIP_RADIUS: "clipRadius",
+    CC_MIN_NEAR: "minNear",
+    CC_FOG: "fog",
+}
+
 # Last known knob positions (None until first reading)
-last_value = {cc: None for cc in knob_config}
+all_knobs = set(knob_config.keys()) | set(clip_fog_knobs.keys())
+last_value = {cc: None for cc in all_knobs}
 
 
 async def run():
@@ -99,6 +112,17 @@ async def run():
                                 await ws.send(payload)
                                 labels = {SCALE_FINE: "fine  ", SCALE_COARSE: "COARSE", SCALE_ROTATE: "rotate", SCALE_ROTATE_COARSE: "ROT-CO"}
                                 print(f"[{labels[scale]}] d{axis}={delta:+6d}")
+                            last_value[cc] = value
+                        elif status == 0xB0 and cc in clip_fog_knobs:
+                            param = clip_fog_knobs[cc]
+                            event = {
+                                "type": "clipfog",
+                                "param": param,
+                                "value": value,
+                            }
+                            payload = json.dumps(event)
+                            await ws.send(payload)
+                            print(f"[clip  ] {param}={value}")
                             last_value[cc] = value
 
                     await asyncio.sleep(0.005)  # ~200Hz poll

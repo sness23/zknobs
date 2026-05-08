@@ -1,12 +1,22 @@
 #!/usr/bin/env python3
 """zknobs - Map Midi Fighter Twister knobs to smol6 camera motion via WebSocket."""
 
-import json
+import argparse
 import asyncio
+import json
+import os
+import sys
 import websockets
 import rtmidi
 
-WS_URL = "ws://127.0.0.1:8889"
+# broker_client lives in the broker repo's clients/python dir.
+try:
+    from broker_client import BrokerPublisher, BrokerTarget, parse_target
+except ImportError:
+    sys.path.insert(0, os.path.expanduser("~/data/dev/broker/clients/python"))
+    from broker_client import BrokerPublisher, BrokerTarget, parse_target
+
+DEFAULT_TARGET = "ws://127.0.0.1:8889"
 
 # Midi Fighter Twister CC mappings
 # Row 4 (bottom): rotation
@@ -53,27 +63,27 @@ CC_DPOIT = 29
 CC_PICK_PADDING = 30
 CC_HIGHLIGHT_EDGE_STR = 31
 
-# === PAGE 3 (CC 32-47) — Global Illumination & Quality ===
-# Row 1: GI core
-CC_GI_ENABLE = 32
-CC_GI_ITERATIONS = 33
-CC_GI_BOUNCES = 34
-CC_GI_STEPS = 35
-# Row 2: GI shadows
-CC_GI_RAY_DISTANCE = 36
-CC_GI_SHADOW_ENABLE = 37
-CC_GI_SHADOW_SOFTNESS = 38
-CC_GI_SHADOW_THICKNESS = 39
-# Row 3: GI detail + multisampling
-CC_GI_GLOW = 40
-CC_GI_FIRST_STEP = 41
-CC_GI_REFINE_STEPS = 42
-CC_GI_TARGET_FPS = 43
-# Row 4: quality + controls
-CC_MULTISAMPLE_LEVEL = 44
-CC_INTERACTION_FPS = 45
-CC_MOVE_SPEED = 46
-CC_BOOST_FACTOR = 47
+# === PAGE 3 (CC 32-47) — Materials & Quality ===
+# Row 1: material properties
+CC_METALNESS_P3 = 32
+CC_ROUGHNESS_P3 = 33
+CC_BUMPINESS_P3 = 34
+CC_MULTISAMPLE_LEVEL = 35
+# Row 2: control sensitivity
+CC_ROTATE_SPEED_P3 = 36
+CC_ZOOM_SPEED_P3 = 37
+CC_PAN_SPEED_P3 = 38
+CC_MOVE_SPEED = 39
+# Row 3: misc rendering
+CC_BOOST_FACTOR = 40
+CC_INTERACTION_FPS = 41
+CC_RESET_DURATION_P3 = 42
+CC_DPOIT_P3 = 43
+# Row 4: GI essentials
+CC_GI_ENABLE = 44
+CC_GI_BOUNCES = 45
+CC_GI_SHADOW_ENABLE = 46
+CC_GI_TARGET_FPS = 47
 
 # === PAGE 4 (CC 48-63) — Second Light, Debug & Misc ===
 # Row 1: second light
@@ -139,23 +149,23 @@ absolute_knobs = {
     CC_DPOIT: "dpoit",
     CC_PICK_PADDING: "pickPadding",
     CC_HIGHLIGHT_EDGE_STR: "highlightEdgeStrength",
-    # Page 3 — Global Illumination & Quality
-    CC_GI_ENABLE: "giEnable",
-    CC_GI_ITERATIONS: "giIterations",
-    CC_GI_BOUNCES: "giBounces",
-    CC_GI_STEPS: "giSteps",
-    CC_GI_RAY_DISTANCE: "giRayDistance",
-    CC_GI_SHADOW_ENABLE: "giShadowEnable",
-    CC_GI_SHADOW_SOFTNESS: "giShadowSoftness",
-    CC_GI_SHADOW_THICKNESS: "giShadowThickness",
-    CC_GI_GLOW: "giGlow",
-    CC_GI_FIRST_STEP: "giFirstStep",
-    CC_GI_REFINE_STEPS: "giRefineSteps",
-    CC_GI_TARGET_FPS: "giTargetFps",
+    # Page 3 — Materials & Quality
+    CC_METALNESS_P3: "metalness",
+    CC_ROUGHNESS_P3: "roughness",
+    CC_BUMPINESS_P3: "bumpiness",
     CC_MULTISAMPLE_LEVEL: "multisampleLevel",
-    CC_INTERACTION_FPS: "interactionFps",
+    CC_ROTATE_SPEED_P3: "rotateSpeed",
+    CC_ZOOM_SPEED_P3: "zoomSpeed",
+    CC_PAN_SPEED_P3: "panSpeed",
     CC_MOVE_SPEED: "moveSpeed",
     CC_BOOST_FACTOR: "boostFactor",
+    CC_INTERACTION_FPS: "interactionFps",
+    CC_RESET_DURATION_P3: "resetDuration",
+    CC_DPOIT_P3: "dpoit",
+    CC_GI_ENABLE: "giEnable",
+    CC_GI_BOUNCES: "giBounces",
+    CC_GI_SHADOW_ENABLE: "giShadowEnable",
+    CC_GI_TARGET_FPS: "giTargetFps",
     # Page 4 — Second Light, Debug & Misc
     CC_LIGHT2_INCLINATION: "light2Inclination",
     CC_LIGHT2_AZIMUTH: "light2Azimuth",
@@ -183,8 +193,64 @@ all_knobs = set(knob_config.keys()) | set(absolute_knobs.keys())
 last_value = {cc: None for cc in all_knobs}
 
 
-async def run():
-    midi_in = rtmidi.MidiIn()
+async def process_midi(midi_in, send):
+    """Read MIDI events forever; emit JSON payloads via `send(payload_str)`."""
+    while True:
+        msg = midi_in.get_message()
+        if msg:
+            data, _dt = msg
+            status, cc, value = data
+
+            # Button press/release on channel 1 (0xB1)
+            if status == 0xB1 and cc in knob_config:
+                button_pressed[cc] = (value == 127)
+                state = "PRESSED" if value == 127 else "released"
+                print(f"[button] CC {cc} {state}")
+
+            # Knob turn on channel 0 (0xB0) - motion knobs
+            elif status == 0xB0 and cc in knob_config:
+                if last_value[cc] is not None:
+                    axis = knob_config[cc]
+                    scale = SCALE_FAST if button_pressed.get(cc, False) else SCALE_NORMAL
+                    delta = (value - last_value[cc]) * scale
+                    event = {
+                        "type": "motion",
+                        "x": delta if axis == "x" else 0,
+                        "y": delta if axis == "y" else 0,
+                        "z": delta if axis == "z" else 0,
+                        "rx": delta if axis == "rx" else 0,
+                        "ry": delta if axis == "ry" else 0,
+                        "rz": delta if axis == "rz" else 0,
+                    }
+                    await send(json.dumps(event))
+                    label = "FAST  " if scale == SCALE_FAST else "normal"
+                    print(f"[{label}] d{axis}={delta:+6d}")
+                last_value[cc] = value
+
+            # Knob turn on channel 0 (0xB0) - clip/fog knobs
+            elif status == 0xB0 and cc in absolute_knobs:
+                param = absolute_knobs[cc]
+                event = {
+                    "type": "clipfog",
+                    "param": param,
+                    "value": value,
+                }
+                await send(json.dumps(event))
+                print(f"[clip  ] {param}={value}")
+                last_value[cc] = value
+
+        await asyncio.sleep(0.005)  # ~200Hz poll
+
+
+async def run(target_url):
+    target = parse_target(target_url)
+
+    try:
+        midi_in = rtmidi.MidiIn()
+    except Exception as e:
+        print(f"Failed to initialize MIDI: {e}")
+        print("Check that ALSA is available (e.g. install libasound2-plugins or run outside conda).")
+        return
 
     # Find Midi Fighter Twister
     port = None
@@ -205,61 +271,34 @@ async def run():
 
     while True:
         try:
-            async with websockets.connect(WS_URL) as ws:
-                print(f"Connected to {WS_URL}")
-
-                while True:
-                    msg = midi_in.get_message()
-                    if msg:
-                        data, _dt = msg
-                        status, cc, value = data
-
-                        # Button press/release on channel 1 (0xB1)
-                        if status == 0xB1 and cc in knob_config:
-                            button_pressed[cc] = (value == 127)
-                            state = "PRESSED" if value == 127 else "released"
-                            print(f"[button] CC {cc} {state}")
-
-                        # Knob turn on channel 0 (0xB0) - motion knobs
-                        elif status == 0xB0 and cc in knob_config:
-                            if last_value[cc] is not None:
-                                axis = knob_config[cc]
-                                scale = SCALE_FAST if button_pressed.get(cc, False) else SCALE_NORMAL
-                                delta = (value - last_value[cc]) * scale
-                                event = {
-                                    "type": "motion",
-                                    "x": delta if axis == "x" else 0,
-                                    "y": delta if axis == "y" else 0,
-                                    "z": delta if axis == "z" else 0,
-                                    "rx": delta if axis == "rx" else 0,
-                                    "ry": delta if axis == "ry" else 0,
-                                    "rz": delta if axis == "rz" else 0,
-                                }
-                                payload = json.dumps(event)
-                                await ws.send(payload)
-                                label = "FAST  " if scale == SCALE_FAST else "normal"
-                                print(f"[{label}] d{axis}={delta:+6d}")
-                            last_value[cc] = value
-
-                        # Knob turn on channel 0 (0xB0) - clip/fog knobs
-                        elif status == 0xB0 and cc in absolute_knobs:
-                            param = absolute_knobs[cc]
-                            event = {
-                                "type": "clipfog",
-                                "param": param,
-                                "value": value,
-                            }
-                            payload = json.dumps(event)
-                            await ws.send(payload)
-                            print(f"[clip  ] {param}={value}")
-                            last_value[cc] = value
-
-                    await asyncio.sleep(0.005)  # ~200Hz poll
-
-        except (ConnectionRefusedError, websockets.exceptions.ConnectionClosed) as e:
-            print(f"WebSocket connection lost ({e}), retrying in 2s...")
+            if isinstance(target, BrokerTarget):
+                pub = BrokerPublisher(target.host, target.port, target.topic)
+                pub.connect()
+                print(f"Connected to broker tcp://{target.host}:{target.port} "
+                      f"(topic '{target.topic}')")
+                try:
+                    async def send(payload):
+                        pub.publish(payload)
+                    await process_midi(midi_in, send)
+                finally:
+                    pub.close()
+            else:
+                async with websockets.connect(target.url) as ws:
+                    print(f"Connected to {target.url}")
+                    async def send(payload):
+                        await ws.send(payload)
+                    await process_midi(midi_in, send)
+        except (ConnectionRefusedError, ConnectionResetError, BrokenPipeError,
+                websockets.exceptions.ConnectionClosed, OSError) as e:
+            print(f"Connection lost ({e}), retrying in 2s...")
             await asyncio.sleep(2)
 
 
 if __name__ == "__main__":
-    asyncio.run(run())
+    parser = argparse.ArgumentParser(
+        description="Map Midi Fighter Twister knobs to smol6 (default) or to the local broker.")
+    parser.add_argument("--target", default=DEFAULT_TARGET,
+                        help=f"target URL (default: {DEFAULT_TARGET}). "
+                             "Forms: ws://HOST[:PORT], broker://HOST[:PORT]/TOPIC.")
+    args = parser.parse_args()
+    asyncio.run(run(args.target))

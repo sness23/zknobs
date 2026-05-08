@@ -11,10 +11,12 @@ import rtmidi
 
 # broker_client lives in the broker repo's clients/python dir.
 try:
-    from broker_client import BrokerPublisher, BrokerTarget, parse_target
+    from broker_client import (BrokerPublisher, BrokerShmPublisher,
+                               BrokerShmTarget, BrokerTarget, parse_target)
 except ImportError:
     sys.path.insert(0, os.path.expanduser("~/data/dev/broker/clients/python"))
-    from broker_client import BrokerPublisher, BrokerTarget, parse_target
+    from broker_client import (BrokerPublisher, BrokerShmPublisher,
+                               BrokerShmTarget, BrokerTarget, parse_target)
 
 DEFAULT_TARGET = "ws://127.0.0.1:8889"
 
@@ -271,7 +273,18 @@ async def run(target_url):
 
     while True:
         try:
-            if isinstance(target, BrokerTarget):
+            if isinstance(target, BrokerShmTarget):
+                pub = BrokerShmPublisher(target.topic, path=target.path)
+                pub.connect()
+                print(f"Connected to broker SHM {target.path} "
+                      f"(topic '{target.topic}')")
+                try:
+                    async def send(payload):
+                        pub.publish(payload)
+                    await process_midi(midi_in, send)
+                finally:
+                    pub.close()
+            elif isinstance(target, BrokerTarget):
                 pub = BrokerPublisher(target.host, target.port, target.topic)
                 pub.connect()
                 print(f"Connected to broker tcp://{target.host}:{target.port} "
@@ -298,7 +311,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(
         description="Map Midi Fighter Twister knobs to smol6 (default) or to the local broker.")
     parser.add_argument("--target", default=DEFAULT_TARGET,
-                        help=f"target URL (default: {DEFAULT_TARGET}). "
-                             "Forms: ws://HOST[:PORT], broker://HOST[:PORT]/TOPIC.")
+                        help=f"target URL (default: {DEFAULT_TARGET}). Forms: "
+                             "ws://HOST[:PORT], broker://HOST[:PORT]/TOPIC, "
+                             "broker-shm:///TOPIC.")
     args = parser.parse_args()
     asyncio.run(run(args.target))

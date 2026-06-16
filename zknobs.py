@@ -7,6 +7,9 @@ import json
 import os
 import sys
 import websockets
+import websockets.exceptions  # force submodule load; newer websockets lazy-imports it,
+                             # so the reconnect except clause below would otherwise
+                             # raise AttributeError instead of retrying.
 import rtmidi
 
 # broker_client lives in the broker repo's clients/python dir.
